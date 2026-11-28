@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - laravel: 11.*
+            testbench: 9.*
+            php: '8.2'
+          - laravel: 12.*
+            testbench: 10.*
+            php: '8.2'
+          - laravel: 13.*
+            testbench: 11.*
+            php: '8.3'
+
+    name: L${{ matrix.laravel }} / PHP ${{ matrix.php }}
+
+    env:
+      # Composer 2.9+ blocks advisory-flagged releases, incl. every laravel/framework 11.x
+      COMPOSER_NO_SECURITY_BLOCKING: 1
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+
+      - name: Install dependencies
+        run: |
+          composer require "laravel/framework:${{ matrix.laravel }}" "orchestra/testbench:${{ matrix.testbench }}" --dev --no-interaction --no-update
+          composer update --prefer-dist --no-interaction --no-progress
+
+      - run: composer validate
+
+      # Boots the provider under testbench; no test suite exists
+      - name: Smoke test
+        run: |
+          cat > "$RUNNER_TEMP/smoke.php" <<'PHP'
+          <?php
+          require 'vendor/autoload.php';
+          try {
+              $app = Orchestra\Testbench\Foundation\Application::create(options: ['extra' => ['providers' => [GeTracker\InfluxDBLaravel\InfluxDBLaravelServiceProvider::class]]]);
+              $app['config']->set('influxdb.connections.main.url', 'http://localhost:8086');
+              $app['config']->set('influxdb.connections.main.token', 'ci');
+              $ok = $app['config']->get('influxdb.default') === 'main' && $app->make(InfluxDB2\Client::class) instanceof InfluxDB2\Client;
+          } catch (Throwable $e) {
+              $ok = false;
+              fwrite(STDERR, $e->getMessage() . "\n");
+          }
+          if (! $ok) {
+              fwrite(STDERR, "influxdb provider did not merge config or build a client\n");
+              exit(1);
+          }
+          echo "ok: Laravel {$app->version()}\n";
+          PHP
+          php "$RUNNER_TEMP/smoke.php"
